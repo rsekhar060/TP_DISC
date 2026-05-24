@@ -1,0 +1,453 @@
+<script>
+
+/*
+
+=================================================
+GOOGLE SHEETS CONNECTION
+=================================================
+
+1. Extensions → Apps Script
+
+2. Create this function
+
+*/
+
+function doGet() {
+
+  const sheet =
+    SpreadsheetApp
+    .getActiveSpreadsheet()
+    .getSheetByName("Sheet1");
+
+  const data =
+    sheet.getDataRange()
+    .getValues();
+
+  const headers = data.shift();
+
+  const json =
+    data.map(r => ({
+
+      PoNumber     : r[0],
+      FacilityName : r[1],
+      SkuCode      : r[2],
+      OrderedQty   : r[3],
+      PO_MRP       : r[4],
+      PO_PRICE     : r[5],
+      PO_GST       : r[6],
+      SKU_ID       : r[7],
+      UC_PRICE     : r[8],
+      UC_GST       : r[9],
+      UC_MRP       : r[10]
+
+    }));
+
+  return ContentService
+    .createTextOutput(
+      JSON.stringify(json)
+    )
+    .setMimeType(
+      ContentService.MimeType.JSON
+    );
+
+}
+
+/*
+
+=================================================
+DEPLOY
+=================================================
+
+Deploy
+→ New Deployment
+→ Web App
+
+Execute As:
+Me
+
+Who Has Access:
+Anyone
+
+COPY WEB APP URL
+
+Example:
+
+https://script.google.com/macros/s/AKfycbxxxxxxxx/exec
+
+=================================================
+REPLACE THIS
+=================================================
+
+*/
+
+const API_URL =
+"https://script.google.com/macros/s/AKfycbyObPqBoiSXjsy6_xhe2yXZIWWsCAMEvdtWJslas8rJ9LUsee0K7G36768jIn8tiyno/exec";
+
+/*
+
+=================================================
+LOAD DATA FROM GSHEET
+=================================================
+
+*/
+
+async function loadSheetData(){
+
+  const res =
+    await fetch(API_URL);
+
+  const DATA =
+    await res.json();
+
+  processData(DATA);
+
+}
+
+/*
+
+=================================================
+PROCESS DATA
+=================================================
+
+*/
+
+let grouped = {};
+
+function processData(DATA){
+
+  grouped = {};
+
+  DATA.forEach(row=>{
+
+    const po =
+      row.PoNumber;
+
+    const diff =
+      Math.abs(
+        Number(row.UC_PRICE)
+        -
+        Number(row.PO_PRICE)
+      );
+
+    const pct =
+      row.UC_PRICE != 0
+      ?
+      (diff / row.UC_PRICE) * 100
+      :
+      0;
+
+    let status = "clean";
+
+    if(diff == 0){
+
+      status = "clean";
+
+    }
+    else if(diff < 1){
+
+      status = "auto_approved";
+
+    }
+    else if(pct >= 10){
+
+      status = "tp_refresh";
+
+    }
+    else{
+
+      status = "needs_review";
+
+    }
+
+    const item = {
+
+      sku       : row.SkuCode,
+      qty       : row.OrderedQty,
+      po_price  : row.PO_PRICE,
+      uc_price  : row.UC_PRICE,
+      diff      : diff.toFixed(2),
+      pct       : pct.toFixed(2),
+      status    : status
+
+    };
+
+    if(!grouped[po]){
+
+      grouped[po] = {
+
+        po       : po,
+        facility : row.FacilityName,
+        lines    : []
+
+      };
+
+    }
+
+    grouped[po]
+    .lines
+    .push(item);
+
+  });
+
+  renderSidebar();
+
+  renderStats(DATA);
+
+  renderPO(
+    Object.keys(grouped)[0]
+  );
+
+}
+
+/*
+
+=================================================
+SIDEBAR
+=================================================
+
+*/
+
+function renderSidebar(){
+
+  const wrap =
+    document.getElementById("poList");
+
+  wrap.innerHTML = "";
+
+  Object.values(grouped)
+  .forEach((po,index)=>{
+
+    const div =
+      document.createElement("div");
+
+    div.className =
+      "po-item";
+
+    if(index==0){
+
+      div.classList.add("active");
+
+    }
+
+    div.innerHTML = `
+
+      <div class="po-number">
+        ${po.po}
+      </div>
+
+      <div class="po-sub">
+        ${po.facility}
+      </div>
+
+    `;
+
+    div.onclick = ()=>{
+
+      document
+      .querySelectorAll(".po-item")
+      .forEach(x=>
+        x.classList.remove("active")
+      );
+
+      div.classList.add("active");
+
+      renderPO(po.po);
+
+    };
+
+    wrap.appendChild(div);
+
+  });
+
+}
+
+/*
+
+=================================================
+STATS
+=================================================
+
+*/
+
+function renderStats(DATA){
+
+  document
+  .getElementById("totalPOs")
+  .innerText =
+    Object.keys(grouped).length;
+
+  document
+  .getElementById("totalLines")
+  .innerText =
+    DATA.length;
+
+  const review =
+    DATA.filter(x=>{
+
+      const diff =
+        Math.abs(
+          x.UC_PRICE - x.PO_PRICE
+        );
+
+      const pct =
+        (diff/x.UC_PRICE)*100;
+
+      return (
+        diff >= 1
+        &&
+        pct < 10
+      );
+
+    }).length;
+
+  const refresh =
+    DATA.filter(x=>{
+
+      const diff =
+        Math.abs(
+          x.UC_PRICE - x.PO_PRICE
+        );
+
+      const pct =
+        (diff/x.UC_PRICE)*100;
+
+      return pct >= 10;
+
+    }).length;
+
+  document
+  .getElementById("reviewCount")
+  .innerText =
+    review;
+
+  document
+  .getElementById("refreshCount")
+  .innerText =
+    refresh;
+
+}
+
+/*
+
+=================================================
+PO TABLE
+=================================================
+
+*/
+
+function renderPO(poNumber){
+
+  const po =
+    grouped[poNumber];
+
+  let html = `
+
+  <div class="po-header">
+
+    <div class="po-title">
+      ${po.po}
+    </div>
+
+    <div class="po-facility">
+      ${po.facility}
+    </div>
+
+  </div>
+
+  <div class="table-wrap">
+
+    <table>
+
+      <thead>
+
+        <tr>
+
+          <th>SKU</th>
+          <th>Qty</th>
+          <th class="right">PO Price</th>
+          <th class="right">UC Price</th>
+          <th class="right">Diff</th>
+          <th class="right">%</th>
+          <th>Status</th>
+
+        </tr>
+
+      </thead>
+
+      <tbody>
+
+  `;
+
+  po.lines.forEach(line=>{
+
+    html += `
+
+    <tr>
+
+      <td class="mono">
+        ${line.sku}
+      </td>
+
+      <td>
+        ${line.qty}
+      </td>
+
+      <td class="right mono">
+        ₹${line.po_price}
+      </td>
+
+      <td class="right mono">
+        ₹${line.uc_price}
+      </td>
+
+      <td class="right mono">
+        ₹${line.diff}
+      </td>
+
+      <td class="right mono">
+        ${line.pct}%
+      </td>
+
+      <td>
+
+        <span class="status ${line.status}">
+
+          ${line.status.replace("_"," ")}
+
+        </span>
+
+      </td>
+
+    </tr>
+
+    `;
+
+  });
+
+  html += `
+
+      </tbody>
+
+    </table>
+
+  </div>
+
+  `;
+
+  document
+  .getElementById("poContent")
+  .innerHTML = html;
+
+}
+
+/*
+
+=================================================
+START
+=================================================
+
+*/
+
+loadSheetData();
+
+</script>
